@@ -20,7 +20,8 @@ TOOLS={'kin_capabilities','kin_create_demo','kin_list_mechanisms','kin_inspect',
        'kin_read_pose','kin_drive','kin_sweep','kin_restore','kin_finish_demo',
        'kin_components','kin_geometry_catalog','kin_resolve_reference','kin_create_study_example',
        'kin_prepare_assembly','kin_create_revolute_joint','kin_create_prismatic_joint',
-       'kin_drive_joint','kin_check_clash','kin_motion_clash','kin_finish_study'}
+       'kin_drive_joint','kin_check_clash','kin_motion_clash','kin_finish_study',
+       'kin_create_linkage','kin_drive_linkage','kin_trace_points','kin_create_trajectory_curve'}
 
 
 def require(flag,msg):

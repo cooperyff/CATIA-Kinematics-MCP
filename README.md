@@ -2,7 +2,11 @@
 
 **[中文安装指南](README.zh-CN.md)** · [Tool reference](docs/TOOLS.md) · [Validation](docs/VALIDATION.md) · [MIT](LICENSE)
 
-A Windows stdio MCP server for native **CATIA V5-6R2022 (B32)** kinematics. Drive a revolute or prismatic joint, compare motion against a tracked point, and locate clearance and interference transitions. Use it from Codex or another local MCP client.
+A Windows stdio MCP server for native **CATIA V5-6R2022 (B32)** kinematics. Solve planar linkages, track points and export editable GSD curves from Codex or another local MCP client. Single revolute and prismatic studies also support clearance and interference scans.
+
+![CATIA four-bar assembly and reopened trajectory part](docs/linkage.png)
+
+These two CATIA views show a four-bar and its independent trajectory part. Cyan follows a point on the crank. Orange follows an offset point on the coupler through 121 poses. The closed coupler spline measured 171.815 mm after reopen. See [trajectory inputs and limits](docs/TRAJECTORIES.md).
 
 ![Real CATIA viewer frames of the revolute and prismatic fixtures with measured clearance](docs/motion.gif)
 
@@ -24,7 +28,7 @@ Set-Location -LiteralPath .\CATIA-Kinematics-MCP
 .\setup.cmd --register
 ```
 
-Setup creates a local `.venv`, installs 29 hash-locked wheels from PyPI, checks dependencies, runs offline tests and confirms all 20 MCP tools over stdio. `--register` then appends `[mcp_servers.catia_kin_b32]` to the user's Codex configuration. Repeating registration with identical settings is safe. An existing different entry stops registration. Setup does not launch CATIA or change PowerShell execution policies.
+Setup creates a local `.venv`, installs 29 hash-locked wheels from PyPI, checks dependencies, runs offline tests and confirms all 24 MCP tools over stdio. `--register` then appends `[mcp_servers.catia_kin_b32]` to the user's Codex configuration. Repeating registration with identical settings is safe. An existing different entry stops registration. Setup does not launch CATIA or change PowerShell execution policies.
 
 **For installation without registration**, run `.\setup.cmd`. To preview the exact TOML settings, run `.\.venv\Scripts\python.exe .\codex_setup.py --print`. The temporary CLI launcher is `.\open_codex.cmd`.
 
@@ -36,6 +40,14 @@ Setup creates a local `.venv`, installs 29 hash-locked wheels from PyPI, checks 
 2. Ask the client to call `kin_capabilities` on `catia_kin_b32`. Check the returned release, product authorizations and workspace. Only one CATIA automation client should operate the session at a time.
 3. Try a generated fixture before selecting any production geometry.
 
+**Trace a four-bar linkage**
+
+> Use catia_kin_b32. Call kin_create_study_example with kind four_bar. Pass the lease and both fields from linkage_spec to kin_create_linkage. For kin_trace_points pass the second marker only, commands [[0],[360]] and max_step 3. Pass the returned trace_id and lease to kin_create_trajectory_curve with check_midpoints true. Report the coupler path length, midpoint gap and output paths. Finish with kin_finish_study.
+
+The [trajectory guide](docs/TRAJECTORIES.md) includes joint order, vector inputs, coordinate conventions and independent verification. GSD geometry requires the corresponding CATIA feature authorizations. The exported CATPart contains named point features and editable native geometry. Re-run the trace after changing the assembly.
+
+**Inspect a slider**
+
 > Use catia_kin_b32. Call kin_create_study_example with kind prismatic. Use the returned Base and Moving instance paths as fixed and moving. Call kin_create_prismatic_joint with fixed_axis pub:Axis, moving_axis Datums/FollowAxis, fixed_plane origin:XY, moving_plane pub:Datum and marker Datums/Tracer. Drive to 49, 50 and 51 mm, calling kin_check_clash between Moving and Stop at each position with clearance_mm 2. Report the SPA gap and native DMU class separately. Finish this study with kin_finish_study and give me the saved assembly path.
 
 For existing assemblies, inspect the exact active document with `kin_components` and `kin_geometry_catalog`. Select the required parts explicitly using `kin_prepare_assembly`. Use its **copy paths** to create and drive the joint. See [the workflow, selectors and limits](docs/TOOLS.md).
@@ -43,7 +55,8 @@ For existing assemblies, inspect the exact active document with `kin_components`
 ## Scope and safety
 
 - The server attaches to a running B32 session. It creates its own studies in `workspace/`. Input CATProducts are read-only to these tools. Selected saved local CATParts are copied using `Documents.NewFrom`. A copy may still contain external design links. Start with disposable test parts.
-- One driven joint per new study, with 2–18 explicitly selected leaf components. The selected instances retain their initial world transforms in a flat study. Source constraints, assembly hierarchy and mechanisms are omitted. The legacy cylinder fixture supports rotation plus translation.
+- One mechanism per new study with 2–18 explicitly selected leaf components. Choose a single revolute or prismatic joint, an open planar chain of 2–6 driven revolute joints, or a planar four-bar with one input. Selected instances retain their initial world transforms in a flat study. Source constraints, assembly hierarchy and mechanisms are omitted. The legacy cylinder fixture supports rotation plus translation.
+- Point trajectories use absolute driver commands. There is no physical time law or native speed/acceleration output. Use `kin_check_clash` at individual linkage poses. `kin_motion_clash` supports single-joint studies.
 - A scan restores the previous drive value. Finishing a study restores the original position, saves and reopens the study to verify it, then closes the study. A lease belongs to one server process. Do not edit a controlled study or switch CATIA windows mid-run.
 - Discrete sample checks can miss collisions between poses. A zero SPA gap can indicate touching or overlapping. Native DMU contact has a tolerance band. Inspect both readings. This tool does not establish continuous clearance or perform force or stress analysis.
 

@@ -6,7 +6,7 @@ import math
 from b32_native import mechanism_info, near, same_doc, save_new
 
 
-def style(doc, obj, color=None, hidden=False):
+def style(doc, obj, color=None, hidden=False, *, width=None):
     sel = doc.Selection
     if sel.Count2:
         raise RuntimeError('Unexpected selection in new test part')
@@ -14,6 +14,8 @@ def style(doc, obj, color=None, hidden=False):
         sel.Add(obj)
         if color:
             sel.VisProperties.SetRealColor(*color, 1)
+        if width is not None:
+            sel.VisProperties.SetRealWidth(width, 1)
         if hidden:
             sel.VisProperties.SetShow(1)
     finally:

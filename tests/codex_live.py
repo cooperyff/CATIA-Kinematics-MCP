@@ -45,7 +45,7 @@ def tool(key,**kwargs):
     print('tool ok',key,flush=True)
     return result['structuredContent']
 try:
-    request('initialize',{'clientInfo':{'name':'b32_motion_check','title':'B32 motion check','version':'0.2.1'}})
+    request('initialize',{'clientInfo':{'name':'b32_motion_check','title':'B32 motion check','version':'0.3.0'}})
     request('initialized',notify=True)
     data=request('thread/start',{'ephemeral':True,'cwd':str(root)})
     tid=data['thread']['id']
@@ -59,7 +59,22 @@ try:
             'server':name,'tool_names':sorted(server['tools']),'health':tool('kin_capabilities')}
     if Path(report['health']['workspace']).resolve()!=root/'workspace':raise RuntimeError('Unexpected MCP workspace')
     if not report['health']['catia']['authorized']['KIN.prd']:raise RuntimeError('KIN not authorized')
-    if '--studies' in sys.argv:
+    if '--linkage-copies' in sys.argv:
+        from trajectory_copies import run
+        report['copies']=run(tool)
+        report['passed']=True
+        path=root/'workspace'/('codex_linkage_copies_'+str(time.time_ns())+'.json')
+        with path.open('x',encoding='utf8') as f:json.dump(report,f,indent=2,ensure_ascii=False,allow_nan=False)
+        print('PASS live Codex copied linkages',path)
+    elif '--trajectories' in sys.argv:
+        from trajectory_live import exercise
+        for kind in ('revolute','prismatic','four_bar','serial_2r'):
+            report[kind]=exercise(tool,kind)
+        report['passed']=True
+        path=root/'workspace'/('codex_trajectories_'+str(time.time_ns())+'.json')
+        with path.open('x',encoding='utf8') as f:json.dump(report,f,indent=2,ensure_ascii=False,allow_nan=False)
+        print('PASS live Codex trajectories',path)
+    elif '--studies' in sys.argv:
         from codex_study import check_one
         for kind in ('revolute','prismatic'):
             report[kind]=check_one(tool,kind)

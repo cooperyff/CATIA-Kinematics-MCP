@@ -1,8 +1,12 @@
 # CATIA-Kinematics-MCP 中文安装指南
 
-[English](README.md) · [20 个工具和参数](docs/TOOLS.md) · [实测与故障排查](docs/VALIDATION.md) · [MIT 开源许可证](LICENSE)
+[English](README.md) · [24 个工具和参数](docs/TOOLS.md) · [多连杆与轨迹](docs/TRAJECTORIES.md) · [实测与故障排查](docs/VALIDATION.md) · [MIT 开源许可证](LICENSE)
 
-使用 Codex 或其他 MCP 客户端驱动 CATIA V5 的原生运动学机构。支持旋转副、移动副、装配几何引用、干涉与间隙扫描、轨迹测量和视窗截图。独立运行，无需安装其他 CATIA MCP。
+使用 Codex 或其他 MCP 客户端驱动 CATIA V5 的原生运动学机构。支持单旋转副、单移动副、平面四连杆、2–6 个旋转副的平面串联机构、装配几何引用和测点轨迹。可导出带原生点、直线、圆弧、整圆或样条的 CATPart。独立运行，无需安装其他 CATIA MCP。
+
+![CATIA 四连杆装配和重开后的轨迹零件](docs/linkage.png)
+
+左图是四连杆，右图是独立的轨迹零件，两图均取自 CATIA 视窗。青色是曲柄上的测点轨迹，橙色是连杆上的偏置点轨迹。主动铰每 3° 取一次样，转一整圈得到 121 个姿态。重开后实测连杆的闭合样条长度为 171.815 mm。
 
 ![CATIA 真实截图与挡块间隙](docs/motion.gif)
 
@@ -27,7 +31,7 @@ Set-Location -LiteralPath .\CATIA-Kinematics-MCP
 
 没有 Git 时，可[直接下载 ZIP](https://github.com/cooperyff/CATIA-Kinematics-MCP/archive/refs/heads/main.zip)。完整解压后，在含有 `setup.cmd` 的文件夹打开 PowerShell，执行 `.\setup.cmd --register`。
 
-安装器创建独立的 `.venv`，从 PyPI 下载并按 SHA-256 校验锁定依赖，运行离线测试，再检查 MCP 的 20 个工具。全部通过后才会把 `catia_kin_b32` 追加到 `%CODEX_HOME%\config.toml`，默认位置为 `%USERPROFILE%\.codex\config.toml`。重复执行不会重复注册。已有同名但配置不同的服务会保持原样并收到提示。
+安装器创建独立的 `.venv`，从 PyPI 下载并按 SHA-256 校验锁定依赖，运行离线测试，再检查 MCP 的 24 个工具。全部通过后才会把 `catia_kin_b32` 追加到 `%CODEX_HOME%\config.toml`，默认位置为 `%USERPROFILE%\.codex\config.toml`。重复执行不会重复注册。已有同名但配置不同的服务会保持原样并收到提示。
 
 | 其他需求 | 在项目根目录执行 |
 |---|---|
@@ -46,6 +50,14 @@ Set-Location -LiteralPath .\CATIA-Kinematics-MCP
 
 > 通过 catia_kin_b32 调用 kin_capabilities，报告 CATIA 版本、KIN 与 SPA 授权、当前文档和 workspace。不要创建或修改模型。
 
+**生成四连杆的闭合轨迹**
+
+> 用 catia_kin_b32 调用 kin_create_study_example，kind 选 four_bar。把返回的 lease 和 linkage_spec 里的 fixed、joints 传给 kin_create_linkage。用 kin_trace_points 跟踪 markers 里的第二个测点，也就是连杆上的 pub:Tracer，commands 为 [[0],[360]]，max_step 为 3。用同一 lease 和返回的 trace_id 调用 kin_create_trajectory_curve，开启 check_midpoints。报告曲线长度、闭合情况、中点偏差和文件路径，最后调用 kin_finish_study。
+
+**生成双关节串联机构的轨迹**
+
+> 用 catia_kin_b32 建立 serial_2r 算例并用 linkage_spec 建副。调用 kin_drive_linkage，将两个驱动角设为 [14,-8]。用 kin_trace_points 跟踪两个测点，commands 为 [[0,0],[60,30]]，max_step 为 2。导出轨迹 CATPart 并开启 check_midpoints。确认导出后驱动角仍为 [14,-8]，再用 kin_finish_study 复位并保存。
+
 **运行旋转副算例**
 
 > 使用 catia_kin_b32。通过 kin_create_study_example 新建 revolute 算例。按返回的实例路径以 Base 为固定件、Moving 为摆臂，固定轴用 pub:Axis，活动轴用 Datums/FollowAxis，固定面用 Frame/Bearing，活动面用 pub:Datum，测点用 Datums/Tracer。调用 kin_create_revolute_joint 创建机构。调用 kin_motion_clash，针对 Stop 从 0° 扫描到 90°，最大步长 3°，间隙阈值 2 mm，细化到 0.01°。分别报告间隙不足、零间隙与原生干涉的临界区间。完成后调用 kin_finish_study，给我装配、CSV 和 JSON 的路径。
@@ -63,7 +75,9 @@ Set-Location -LiteralPath .\CATIA-Kinematics-MCP
 ## 4. 使用边界
 
 - 原装配只读，运动发生在 `workspace/` 中的新研究副本里。每次使用新目录。复制 2–18 个已加载、保存的本地 CATPart，保留初始世界位置，生成单层研究装配。原有装配约束、嵌套层级和机构不会一起移植。零件内部的外部设计链接仍可能存在，建议先使用试验件。
-- 通用研究每次支持一个主动运动副和一个自由度。旧版圆柱副示例支持旋转与平移。不支持任意多连杆、闭环机构、受力分析和连续碰撞证明。
+- 每个研究仅含一个机构。平面四连杆为一主三从，平面串联机构的每个旋转副各有一个角度驱动，各铰轴相互平行。多连杆可以在指定姿态用 `kin_check_clash` 检查一对零件。`kin_motion_clash` 的批量干涉扫描仅适用于单旋转副或单移动副研究。
+- 轨迹输出依赖 CATIA 对应的几何特征授权。新建的独立 CATPart 可直接编辑，修改装配后需重新求解并导出。用 `check_midpoints` 检查相邻命令中点处的偏差，样条精度需结合设计公差判断。
+- 驱动量以角度或毫米表示，未定义真实时间。当前未提供原生速度、加速度和角速度曲线，也未支持任意三维闭环、动力学或应力计算。
 - 默认以不超过 2° 或 2 mm 的步长离散采样，细小结构需要更小步长。零间隙可对应接触或重叠。DMU 接触有容差，需结合 SPA 距离与设计要求复核。
 - 每次只允许一个客户端控制 CATIA。不要在扫描期间切换窗口、编辑副本或让第二个 MCP 操控同一 CATIA。结束前调用 `kin_finish_study` 或旧版的 `kin_finish_demo`。重启服务后上轮令牌失效。
 - 工程、截图和运行记录只保留在工作目录。对外分享前请检查是否包含项目名称、本地路径和设计信息。仓库的忽略规则会排除 `workspace/` 和常见 CAD 文件。

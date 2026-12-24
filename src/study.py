@@ -11,6 +11,10 @@ import b32_native as n
 import geometry as g
 import clashes
 import joints
+import linkage_fixture
+import linkages
+import traces
+import trace_shapes
 import study_models as models
 import sweeps
 from session import Session, ROOT, checked_folder, container, sha
@@ -23,10 +27,16 @@ class StudySession(Session):
         status=super().capabilities()
         app=n.attach()
         status.update(writes='new studies and demos under workspace only',
-                      kinds=['hinge','cylinder','revolute','prismatic'],
+                      kinds=['hinge','cylinder','revolute','prismatic','four_bar','serial_2r'],
                       reference_selectors=['pub:Name','root_pub:Name','origin:XY|YZ|ZX','Set/Element','unique name'],
-                      study_limits=dict(joints=1,components=18,default_step=sweeps.DEFAULT_STEP,main_samples=361,
-                                        captured_samples=61,continuous_collision=False),
+                      study_limits=dict(single_joint=1,planar_serial_revolutes=linkages.MAX_JOINTS,
+                                        closed_loop='4R',components=18,default_step=sweeps.DEFAULT_STEP,
+                                        main_samples=361,trace_points=traces.MAX_MARKERS,trace_poses=traces.MAX_POSES,
+                                        trace_readings=traces.MAX_READINGS,
+                                        trace_geometry=['line','arc','circle','spline'],
+                                        trace_associative_to_mechanism=False,
+                                        captured_samples=61,continuous_collision=False,
+                                        native_speed_analysis=False),
                       source='Explicit saved CATPart occurrences from active CATProduct. NewFrom copy only.',
                       active_document=app.ActiveDocument.Name if app.Documents.Count else None,
                       checks=['native DMU Clashes','SPA in-context solid distance','command and pose readback'])
@@ -84,11 +94,14 @@ class StudySession(Session):
         if sp['joint']:
             meta=sp['joint']
             m=n.get_mechanism(self.doc)
-            n.near(n.values(m),[meta['home_command']])
+            n.near(n.values(m),traces.home_commands(meta))
             for comp in items:
                 n.near(comp.pose,meta['home_placements'][comp.path],joints.POSE_TOL)
             # Re-resolve by the original named selectors, including publications.
-            _,_,_,reloaded=joints.validate(self.doc,meta['kind'],meta['selectors'])
+            if meta['kind']=='linkage':
+                _,_,reloaded=linkages.validate(self.doc,meta['selectors'])
+            else:
+                _,_,_,reloaded=joints.validate(self.doc,meta['kind'],meta['selectors'])
             if any(a['resolved']!=b['resolved'] for a,b in zip(meta['references'],reloaded['references'],strict=True)):
                 raise RuntimeError('Referenced geometry changed after reopen')
         return items
@@ -110,11 +123,16 @@ class StudySession(Session):
         self.previous=app.ActiveWindow if app.Windows.Count else None
         tag=uuid.uuid4().hex[:10]
         folder=container('study_'+tag)
+        is_linkage=example in ('four_bar','serial_2r')
         if source is not None:
             path,mapping=models.copy_selection(app,source,folder,tag,plan,publications)
+        elif is_linkage:
+            path,mapping=linkage_fixture.make(app,folder,tag,example)
         else:
             path,mapping=models.make_example(app,folder,tag,example)
         expected=['Base','Moving','Stop'] if example else [f'C{i:02d}' for i in range(1,len(mapping)+1)]
+        if is_linkage:
+            expected=linkage_fixture.ROLES[:4 if example=='four_bar' else 3]
         children=[folder/(k+'_'+tag+'.CATPart') for k in expected]
         files={x.name:sha(x) for x in [path,*children]}
         sp=dict(study=True,folder=folder,path=path,children=children,name=path.name,files=files,
@@ -130,6 +148,9 @@ class StudySession(Session):
                   root_publications=[dict(key=p['key'],source=p['source'],copy=items[p['index']].path)
                                      for p in publications],
                   components=[c.row() for c in items],existing_mechanisms_copied=False)
+        if is_linkage:
+            info['linkage_spec']=linkage_fixture.specification(sp['paths'],example)
+            info['markers']=[dict(component=k,element='pub:Tracer') for k in sp['paths'][1:]]
         with (folder/'assembly.json').open('x',encoding='utf8') as f:
             json.dump(info,f,ensure_ascii=False,indent=2,allow_nan=False)
         return dict(**info,lease=sp['lease'])
@@ -152,7 +173,7 @@ class StudySession(Session):
 
     def _require(self,lease):
         if self.current and self.current.get('study'):
-            raise ValueError('Use kin_drive_joint, kin_motion_clash or kin_finish_study for this study')
+            raise ValueError('Use kin_drive_joint, kin_drive_linkage or kin_finish_study for this study')
         return super()._require(lease)
 
     def _save_study(self,sp):
@@ -170,15 +191,58 @@ class StudySession(Session):
             raise ValueError('One driven joint per study. Previous joint unchanged.')
         meta=joints.create(self.app,self.doc,kind,spec)
         meta['example']=sp.get('example') if (spec['fixed']==sp['paths'][0] and spec['moving']==sp['paths'][1]) else None
+        return self._commit_mechanism(sp,meta)
+
+    def _commit_mechanism(self,sp,meta):
         sp['joint']=meta
         self._save_study(sp)
         with (sp['folder']/'joint.json').open('x',encoding='utf8') as f:
             json.dump(meta,f,ensure_ascii=False,indent=2,allow_nan=False)
         return dict(**meta,already_created=False)
 
+    def add_linkage(self,lease,spec):
+        sp,_=self._study(lease,False)
+        prior=sp['joint']
+        if prior:
+            if prior['kind']!='linkage' or spec!=prior['selectors']:
+                raise ValueError('This study already contains another mechanism')
+            meta=prior
+        else:
+            meta=linkages.create(self.app,self.doc,spec)
+            self._commit_mechanism(sp,meta)
+        # Leave full geometry and references in joint.json instead of repeating them on the wire.
+        return dict(kind=meta['kind'],form=meta['form'],info=meta['info'],driven=meta['driven'],
+                    links=meta['links'],unit=meta['unit'],home_commands=meta['home_commands'],
+                    details=str(sp['folder']/'joint.json'),already_created=prior is not None)
+
+    def drive_linkage(self,lease,values):
+        sp,items=self._study(lease)
+        meta=sp['joint']
+        if meta['kind']!='linkage':
+            raise ValueError('Use kin_drive_joint for a single joint')
+        target=linkages.vector(meta,values)
+        before=n.values(n.get_mechanism(self.doc))
+        try:
+            return linkages.solve(self.app,self.doc,meta,target)
+        except Exception:
+            traces.restore(self.app,self.doc,meta,before,items)
+            raise
+
+    def trace(self,lease,markers,commands,max_step):
+        sp,items=self._study(lease)
+        return traces.record(self.app,self.doc,sp,items,markers,commands,max_step)
+
+    def curve(self,lease,trace_id,mode,check_midpoints=False):
+        sp,items=self._study(lease)
+        result=trace_shapes.export(self.app,self.doc,sp,items,trace_id,mode,check_midpoints)
+        self._verify_study(sp)
+        return result
+
     def solve(self,lease,value):
         sp,_=self._study(lease)
         meta=sp['joint']
+        if meta['kind']=='linkage':
+            raise ValueError('Use kin_drive_linkage for a multi-link mechanism')
         target=joints.scalar(value,meta['kind'])
         original=n.values(n.get_mechanism(self.doc))[0]
         try:
@@ -190,6 +254,8 @@ class StudySession(Session):
     def restore(self,lease):
         if self.current and self.current.get('study'):
             sp,_=self._study(lease)
+            if sp['joint']['kind']=='linkage':
+                return self.drive_linkage(lease,sp['joint']['home_commands'])
             return self.solve(lease,sp['joint']['home_command'])
         return super().drive(lease,0.,0.)
 
@@ -206,6 +272,8 @@ class StudySession(Session):
     def scan(self,lease,commands,against,threshold,max_step,resolution,capture):
         sp,items=self._study(lease)
         meta=sp['joint']
+        if meta['kind']=='linkage':
+            raise ValueError('Use kin_trace_points for linkages and kin_check_clash at specific poses')
         mover=g.choose(items,meta['moving'])
         if against is None:
             against=[it.path for it in items if it.path!=mover.path]

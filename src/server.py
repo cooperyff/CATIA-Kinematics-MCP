@@ -13,19 +13,21 @@ import win32event
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from study import StudySession
 
-VERSION = '0.2.1'
+VERSION = '0.3.0'
 app = MCPServer(
     'catia-kinematics-b32', version=VERSION, log_level='WARNING',
     instructions=(
         'Native CATIA V5 B32 kinematics. Attach only. Start with kin_capabilities. '
         'Existing CATProducts are read-only and must already be active by explicit document name. '
         'For selected saved parts use kin_prepare_assembly. It copies them into a new flat study. '
-        'Use kin_components and kin_geometry_catalog to select references. Use one revolute or '
-        'prismatic joint per study. Check interference using kin_motion_clash, finish with kin_finish_study. '
+        'Use kin_components and kin_geometry_catalog to select references. Choose one revolute or '
+        'prismatic joint, a driven planar serial R chain or a planar 4R loop. Use kin_trace_points '
+        'then kin_create_trajectory_curve to export native paths. kin_motion_clash is single-joint only. '
+        'Finish with kin_finish_study. '
         'Legacy demos use kin_finish_demo. Only drive server-owned studies and demos. '
         'Never run other CATIA clients or tools against the same session while a study is active. Angles in degrees, lengths mm. '
         'Samples are discrete kinematics; no dynamics or proof of continuous clearance.'
@@ -147,6 +149,32 @@ Paths = Annotated[list[Component], Field(min_length=2,max_length=18)]
 RootPubs = Annotated[list[Component], Field(max_length=64)]
 Targets = Annotated[list[Component], Field(min_length=1,max_length=17)]
 Commands = Annotated[list[Quantity], Field(min_length=2,max_length=361)]
+MotionVector = Annotated[list[Quantity], Field(min_length=1,max_length=6)]
+Trajectory = Annotated[list[MotionVector], Field(min_length=2,max_length=361)]
+TraceID = Annotated[str, Field(pattern='^[0-9a-f]{12}$')]
+TraceStep = Annotated[float, Field(gt=0.,le=30.,allow_inf_nan=False,strict=True)]
+
+
+class RevoluteLink(BaseModel):
+    model_config = ConfigDict(extra='forbid',strict=True)
+    kind: Literal['revolute']
+    first: Component
+    second: Component
+    first_axis: Component
+    second_axis: Component
+    first_plane: Component
+    second_plane: Component
+    driven: bool
+
+
+class TraceMarker(BaseModel):
+    model_config = ConfigDict(extra='forbid',strict=True)
+    component: Component
+    element: Component
+
+
+LinkList = Annotated[list[RevoluteLink], Field(min_length=2,max_length=6)]
+Markers = Annotated[list[TraceMarker], Field(min_length=1,max_length=8)]
 
 
 @app.tool(annotations=READ)
@@ -181,9 +209,9 @@ async def kin_prepare_assembly(document: Doc, components: Paths,
 
 
 @app.tool(annotations=WRITE)
-async def kin_create_study_example(kind: Literal['revolute','prismatic']) -> dict[str,Any]:
-    """New unjointed base, moving part and obstacle with named axes/planes for learning and tests.
-    Next call kin_create_revolute_joint or kin_create_prismatic_joint. Return a study lease."""
+async def kin_create_study_example(kind: Literal['revolute','prismatic','four_bar','serial_2r']) -> dict[str,Any]:
+    """Create a new unjointed study with named datums. For four_bar or serial_2r pass the returned
+    linkage_spec to kin_create_linkage. Otherwise create the requested single joint. Keep the lease."""
     return await invoke(session.example,kind)
 
 
@@ -207,6 +235,41 @@ async def kin_create_prismatic_joint(lease: Lease,fixed: Component,moving: Compo
     return await invoke(session.add_joint,lease,'prismatic',dict(fixed=fixed,moving=moving,
                         fixed_axis=fixed_axis,moving_axis=moving_axis,fixed_plane=fixed_plane,
                         moving_plane=moving_plane,marker=marker))
+
+
+@app.tool(annotations=WRITE)
+async def kin_create_linkage(lease: Lease, fixed: Component, joints: LinkList) -> dict[str,Any]:
+    """Create a planar native linkage on a fresh study. Each hinge needs two coaxial lines and normal
+    planes. Serial: 2..6 driven hinges from fixed outward. 4R: frame-crank, crank-coupler,
+    coupler-rocker, frame-rocker. Drive only the first. All axes parallel. Use study copy paths."""
+    return await invoke(session.add_linkage,lease,dict(fixed=fixed,joints=[j.model_dump() for j in joints]))
+
+
+@app.tool(annotations=WRITE)
+async def kin_drive_linkage(lease: Lease, values: MotionVector) -> dict[str,Any]:
+    """Set absolute command angles in driven hinge order. E.g. [30] for a four-bar, [30,15] for 2R.
+    Read native angles, hinge centers, placements and closure errors. Leave the verified pose active."""
+    return await invoke(session.drive_linkage,lease,values)
+
+
+@app.tool(annotations=WRITE)
+async def kin_trace_points(lease: Lease, markers: Markers, commands: Trajectory,
+                           max_step: TraceStep=2.) -> dict[str,Any]:
+    """Trace 1..8 moving points through native command vectors, e.g. [[0],[90]] or [[0,0],[60,30]].
+    Use study paths and point selectors. max_step in deg or mm. Measure in context, verify, restore.
+    Save XYZ CSV/JSON. At most 361 poses and 1444 point readings. Command samples have no time base."""
+    return await invoke(session.trace,lease,[m.model_dump() for m in markers],commands,max_step)
+
+
+@app.tool(annotations=WRITE)
+async def kin_create_trajectory_curve(lease: Lease, trace_id: TraceID,
+                                      mode: Literal['auto','spline']='auto',
+                                      check_midpoints: bool=False) -> dict[str,Any]:
+    """Export one trace from this study as a new, independent CATPart. Auto uses an exact single
+    joint line or arc/circle and an interpolating GSD spline for linkages. Use >=3 distinct samples
+    for nonlinear curves. Split reversals first. check_midpoints solves extra half-steps to measure
+    between-sample deviations. Verify on the reopened part, then close it. No continuous guarantee."""
+    return await invoke(session.curve,lease,trace_id,mode,check_midpoints)
 
 
 @app.tool(annotations=WRITE)

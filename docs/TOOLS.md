@@ -23,14 +23,20 @@ Use the exact active `document` name including `.CATProduct`. Mechanism and memb
 | Tool | Arguments | Result |
 |---|---|---|
 | `kin_prepare_assembly` | `document, components, root_publications=null` | Flatten 2–18 explicitly selected saved local CATPart occurrences into a study. Returns instance map and lease |
-| `kin_create_study_example` | `kind` | New unjointed `revolute` or `prismatic` fixture with Base, Moving and Stop |
+| `kin_create_study_example` | `kind` | New `revolute`, `prismatic`, `four_bar` or `serial_2r` fixture. The two linkages return `linkage_spec` and `markers` |
 | `kin_create_revolute_joint` | joint inputs below | One native `CATKinRevoluteJoint` driven by `CATKinAngleCmd` |
 | `kin_create_prismatic_joint` | joint inputs below | One native `CATKinPrismaticJoint` driven by `CATKinLengthCmd` |
 | `kin_drive_joint` | `lease, value` | Solve an absolute command in degrees or mm and verify placements and optional marker |
+| `kin_create_linkage` | `lease, fixed, joints` | Native planar chain of 2–6 revolute joints or a four-bar loop |
+| `kin_drive_linkage` | `lease, values` | Solve a vector of angles and verify joint readbacks, hinge closure, branch and part placements |
+| `kin_trace_points` | `lease, markers, commands, max_step=2` | Solve one or more drives and measure moving points. Keep the trace ID for export |
+| `kin_create_trajectory_curve` | `lease, trace_id, mode="auto", check_midpoints=false` | Create an independent GSD CATPart, verify and reopen it. Optional extra poses check midpoint gaps |
 | `kin_check_clash` | `lease, first, second, clearance_mm=0` | Temporary native DMU pair check and in-context SPA solid distance |
 | `kin_motion_clash` | `lease, values, against=null, clearance_mm=0, max_step=null, refine_to=null, capture=false` | Scan a path and restore the pre-scan command, reporting CSV, JSON and optional PNG locations |
 | `kin_restore` | `lease` | Return to the initial study command or legacy demo zero |
 | `kin_finish_study` | `lease` | Restore home, save, reopen and verify references, then close only the generated study |
+
+See [linkage inputs and trajectory output](TRAJECTORIES.md) for marker selection, command vectors and closure checks. `kin_check_clash` works at individual linkage poses. `kin_motion_clash` scans single-joint studies only.
 
 ### Reference selection
 
