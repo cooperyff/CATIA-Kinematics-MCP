@@ -1,0 +1,240 @@
+"""General motion studies share the MCP STA and the existing exclusive session."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import uuid
+
+import pywintypes
+
+import b32_native as n
+import geometry as g
+import clashes
+import joints
+import study_models as models
+import sweeps
+from session import Session, ROOT, checked_folder, container, sha
+
+
+class StudySession(Session):
+    """Own exactly one new test product; arbitrary active source documents stay read-only."""
+
+    def capabilities(self):
+        status=super().capabilities()
+        app=n.attach()
+        status.update(writes='new studies and demos under workspace only',
+                      kinds=['hinge','cylinder','revolute','prismatic'],
+                      reference_selectors=['pub:Name','root_pub:Name','origin:XY|YZ|ZX','Set/Element','unique name'],
+                      study_limits=dict(joints=1,components=18,default_step=sweeps.DEFAULT_STEP,main_samples=361,
+                                        captured_samples=61,continuous_collision=False),
+                      source='Explicit saved CATPart occurrences from active CATProduct. NewFrom copy only.',
+                      active_document=app.ActiveDocument.Name if app.Documents.Count else None,
+                      checks=['native DMU Clashes','SPA in-context solid distance','command and pose readback'])
+        return status
+
+    def components(self,document,offset,limit):
+        return g.inventory(n.product_document(n.attach(),document),offset,limit)
+
+    def geometry(self,document,component,offset,limit):
+        return g.catalog(n.product_document(n.attach(),document),component,offset,limit)
+
+    def reference(self,document,component,element):
+        doc=n.product_document(n.attach(),document)
+        return g.resolve(doc,g.component(doc,component),element).row
+
+    def _verify_files(self,sp):
+        checked_folder(ROOT)
+        checked_folder(sp['folder'])
+        for filename,checksum in sp['files'].items():
+            if sha(sp['folder']/filename)!=checksum:
+                raise PermissionError('Owned study file changed on disk. No automatic write.')
+
+    def _verify_study(self,sp):
+        self._verify_files(sp)
+        n.same_doc(self.app,self.doc)
+        if Path(self.doc.FullName).resolve()!=sp['path'] or self.doc.Name!=sp['name']:
+            raise PermissionError('Study document mismatch')
+        items,issues=g.walk(self.doc)
+        if issues or len(items)!=len(sp['children']):
+            raise RuntimeError('Broken or unexpected component links')
+        for c,filename in zip(items,sp['children'],strict=True):
+            if not c.document.Saved or Path(c.document.FullName).resolve()!=filename:
+                raise PermissionError('A study component was changed')
+        if sp.get('paths') and [c.path for c in items]!=sp['paths']:
+            raise RuntimeError('Instance order or name changed')
+        collection=self.doc.Product.GetTechnologicalObject('Mechanisms')
+        if int(collection.Count)!=(1 if sp['joint'] else 0):
+            raise RuntimeError('Unexpected mechanism count')
+        if sp['joint'] and n.mechanism_info(collection.Item(1))!=sp['joint']['info']:
+            raise RuntimeError('Mechanism was edited outside this study')
+        if self.doc.Product.GetTechnologicalObject('Clashes').Count:
+            raise RuntimeError('Unexpected clash study present. No automatic save.')
+        return items
+
+    def _open_study(self,sp):
+        self._verify_files(sp)
+        names={s.casefold() for s in sp['files']}
+        for i in range(1,self.app.Documents.Count+1):
+            if self.app.Documents.Item(i).Name.casefold() in names:
+                raise PermissionError('A same-name document is already loaded')
+        self.app.Documents.Open(str(sp['path']))
+        self.doc=self.app.ActiveDocument
+        items=self._verify_study(sp)
+        models.verify_publications(self.doc,items,sp['publications'])
+        if sp['joint']:
+            meta=sp['joint']
+            m=n.get_mechanism(self.doc)
+            n.near(n.values(m),[meta['home_command']])
+            for comp in items:
+                n.near(comp.pose,meta['home_placements'][comp.path],joints.POSE_TOL)
+            # Re-resolve by the original named selectors, including publications.
+            _,_,_,reloaded=joints.validate(self.doc,meta['kind'],meta['selectors'])
+            if any(a['resolved']!=b['resolved'] for a,b in zip(meta['references'],reloaded['references'],strict=True)):
+                raise RuntimeError('Referenced geometry changed after reopen')
+        return items
+
+    def _begin(self,example=None,document=None,paths=None,root_publications=None):
+        if self.current is not None:
+            raise RuntimeError('Finish the active lease before beginning another study')
+        app=n.attach()
+        auth=n.environment(app)['authorized']
+        if not (auth.get('KIN.prd') and auth.get('SPA.prd')):
+            raise PermissionError('KIN.prd and SPA.prd are required')
+        source=None
+        publications=[]
+        if example is None:
+            source=n.product_document(app,document)
+            plan=models.source_plan(source,paths)
+            publications=models.publication_plan(source,plan,root_publications or [])
+        self.app=app
+        self.previous=app.ActiveWindow if app.Windows.Count else None
+        tag=uuid.uuid4().hex[:10]
+        folder=container('study_'+tag)
+        if source is not None:
+            path,mapping=models.copy_selection(app,source,folder,tag,plan,publications)
+        else:
+            path,mapping=models.make_example(app,folder,tag,example)
+        expected=['Base','Moving','Stop'] if example else [f'C{i:02d}' for i in range(1,len(mapping)+1)]
+        children=[folder/(k+'_'+tag+'.CATPart') for k in expected]
+        files={x.name:sha(x) for x in [path,*children]}
+        sp=dict(study=True,folder=folder,path=path,children=children,name=path.name,files=files,
+                lease=uuid.uuid4().hex,joint=None,source=document,example=example,publications=publications)
+        items=self._open_study(sp)
+        sp['paths']=[c.path for c in items]
+        if mapping:
+            for i,c in enumerate(items):
+                mapping[i]['copy']=c.path
+                n.near(c.pose,mapping[i]['source_pose'],1e-5)
+        self.current=sp
+        info=dict(document=sp['name'],assembly=str(path),source=document,source_map=mapping,
+                  root_publications=[dict(key=p['key'],source=p['source'],copy=items[p['index']].path)
+                                     for p in publications],
+                  components=[c.row() for c in items],existing_mechanisms_copied=False)
+        with (folder/'assembly.json').open('x',encoding='utf8') as f:
+            json.dump(info,f,ensure_ascii=False,indent=2,allow_nan=False)
+        return dict(**info,lease=sp['lease'])
+
+    def prepare(self,document,components,root_publications=None):
+        return self._begin(document=document,paths=components,root_publications=root_publications)
+
+    def example(self,kind):
+        return self._begin(example=kind)
+
+    def _study(self,lease,joint_required=True):
+        sp=self.current
+        if not sp or not sp.get('study') or lease!=sp['lease']:
+            raise PermissionError('Not the current motion study lease')
+        if self.doc is None:
+            raise RuntimeError('No owned CATProduct open')
+        if joint_required and not sp['joint']:
+            raise ValueError('Create a joint on this study first')
+        return sp,self._verify_study(sp)
+
+    def _require(self,lease):
+        if self.current and self.current.get('study'):
+            raise ValueError('Use kin_drive_joint, kin_motion_clash or kin_finish_study for this study')
+        return super()._require(lease)
+
+    def _save_study(self,sp):
+        self._verify_study(sp)
+        self.doc.Save()
+        if not self.doc.Saved:
+            raise RuntimeError('Save failed')
+        sp['files'][sp['name']]=sha(sp['path'])
+
+    def add_joint(self,lease,kind,spec):
+        sp,_=self._study(lease,False)
+        if sp['joint']:
+            if sp['joint']['kind']==kind and spec==sp['joint']['selectors']:
+                return dict(**sp['joint'],already_created=True)
+            raise ValueError('One driven joint per study. Previous joint unchanged.')
+        meta=joints.create(self.app,self.doc,kind,spec)
+        meta['example']=sp.get('example') if (spec['fixed']==sp['paths'][0] and spec['moving']==sp['paths'][1]) else None
+        sp['joint']=meta
+        self._save_study(sp)
+        with (sp['folder']/'joint.json').open('x',encoding='utf8') as f:
+            json.dump(meta,f,ensure_ascii=False,indent=2,allow_nan=False)
+        return dict(**meta,already_created=False)
+
+    def solve(self,lease,value):
+        sp,_=self._study(lease)
+        meta=sp['joint']
+        target=joints.scalar(value,meta['kind'])
+        original=n.values(n.get_mechanism(self.doc))[0]
+        try:
+            return joints.sample(self.app,self.doc,meta,target)
+        except Exception:
+            joints.sample(self.app,self.doc,meta,original)
+            raise
+
+    def restore(self,lease):
+        if self.current and self.current.get('study'):
+            sp,_=self._study(lease)
+            return self.solve(lease,sp['joint']['home_command'])
+        return super().drive(lease,0.,0.)
+
+    def static(self,lease,first,second,threshold):
+        if self.current and self.current.get('study'):
+            _,items=self._study(lease,False)
+        else:
+            super()._require(lease)
+            items=g.walk(self.doc)[0]
+        pair=(g.choose(items,first),g.choose(items,second))
+        with clashes.checking(self.app,self.doc,[pair],threshold) as checks:
+            return checks[0].check()
+
+    def scan(self,lease,commands,against,threshold,max_step,resolution,capture):
+        sp,items=self._study(lease)
+        meta=sp['joint']
+        mover=g.choose(items,meta['moving'])
+        if against is None:
+            against=[it.path for it in items if it.path!=mover.path]
+        if not against or len(set(against))!=len(against) or mover.path in against:
+            raise ValueError('Expected distinct comparison components, excluding the moving one.')
+        pairs=[(mover,g.choose(items,name)) for name in against]
+        return sweeps.scan(self.app,self.doc,meta,sp['folder'],pairs,commands,threshold,max_step,resolution,capture)
+
+    def end(self,lease):
+        sp,_=self._study(lease,False)
+        home=self.restore(lease) if sp['joint'] else None
+        self._save_study(sp)
+        n.same_doc(self.app,self.doc)
+        self.doc.Close()
+        self.doc=None
+        self._open_study(sp)
+        n.same_doc(self.app,self.doc)
+        if not self.doc.Saved:
+            raise RuntimeError('Reopened document unexpectedly dirty')
+        self.doc.Close()
+        self.doc=None
+        self.current=None
+        restored=False
+        if self.previous is not None:
+            try:
+                self.previous.Activate()
+                restored=True
+            except pywintypes.com_error:
+                pass
+        self.previous=self.app=None
+        return dict(assembly=str(sp['path']),reopened=True,components_verified=len(sp['paths']),
+                    mechanism_verified=bool(sp['joint']),home=home,closed=True,previous_window_restored=restored)

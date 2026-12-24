@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "catia_kin_b32": {
+      "command": "C:\\CAD\\CATIA-Kinematics-MCP\\.venv\\Scripts\\python.exe",
+      "args": ["-E", "-s", "-B", "-X", "utf8", "-u", "C:\\CAD\\CATIA-Kinematics-MCP\\src\\server.py"],
+      "cwd": "C:\\CAD\\CATIA-Kinematics-MCP"
+    }
+  }
+}

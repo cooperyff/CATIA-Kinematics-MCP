@@ -1,0 +1,24 @@
+[
+  {
+    "repo": "daiemon12/catia-v5-mcp-server",
+    "commit": "8d35361d71c4edd3b89cce183d66735d33921de5",
+    "link": "https://github.com/daiemon12/catia-v5-mcp-server/tree/8d35361d71c4edd3b89cce183d66735d33921de5",
+    "blobs": {
+      "LICENSE": "53d98f0a2b6bd3286412d9923919e821d0bce021",
+      "catia_mcp/tools/assembly.py": "d55ad562fffb6a7ccbd7f26b40e59a78d5267a0f",
+      "catia_mcp/tools/kinematics.py": "39acd064c9d79e59a84252445bd4ec5782ebfe14",
+      "tests/test_kinematics.py": "ca1d913d689d4db6227928c6a3b7186dea97cb28"
+    }
+  },
+  {
+    "repo": "iFouder/catia-v5-mcp-plus",
+    "commit": "a5f5480d5cc115bd4067009aaeb1201224eb417a",
+    "link": "https://github.com/iFouder/catia-v5-mcp-plus/tree/a5f5480d5cc115bd4067009aaeb1201224eb417a",
+    "blobs": {
+      "LICENSE": "a5bf7909a06e9ab8952fce92ebf7e51a609aaa73",
+      "catia_mcp/tools/assembly.py": "d55ad562fffb6a7ccbd7f26b40e59a78d5267a0f",
+      "catia_mcp/tools/kinematics.py": "39acd064c9d79e59a84252445bd4ec5782ebfe14",
+      "tests/test_kinematics.py": "ca1d913d689d4db6227928c6a3b7186dea97cb28"
+    }
+  }
+]
