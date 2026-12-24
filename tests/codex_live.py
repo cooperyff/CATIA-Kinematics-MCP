@@ -45,7 +45,7 @@ def tool(key,**kwargs):
     print('tool ok',key,flush=True)
     return result['structuredContent']
 try:
-    request('initialize',{'clientInfo':{'name':'b32_motion_check','title':'B32 motion check','version':'0.3.0'}})
+    request('initialize',{'clientInfo':{'name':'b32_motion_check','title':'B32 motion check','version':'0.4.0'}})
     request('initialized',notify=True)
     data=request('thread/start',{'ephemeral':True,'cwd':str(root)})
     tid=data['thread']['id']
@@ -59,7 +59,14 @@ try:
             'server':name,'tool_names':sorted(server['tools']),'health':tool('kin_capabilities')}
     if Path(report['health']['workspace']).resolve()!=root/'workspace':raise RuntimeError('Unexpected MCP workspace')
     if not report['health']['catia']['authorized']['KIN.prd']:raise RuntimeError('KIN not authorized')
-    if '--linkage-copies' in sys.argv:
+    if '--native-dmu' in sys.argv:
+        from native_live import run
+        report['native']=run(tool,capture='--capture' in sys.argv)
+        report['passed']=True
+        path=root/'workspace'/('codex_native_dmu_'+str(time.time_ns())+'.json')
+        with path.open('x',encoding='utf8') as f:json.dump(report,f,indent=2,ensure_ascii=False,allow_nan=False)
+        print('PASS live Codex native DMU',path)
+    elif '--linkage-copies' in sys.argv:
         from trajectory_copies import run
         report['copies']=run(tool)
         report['passed']=True

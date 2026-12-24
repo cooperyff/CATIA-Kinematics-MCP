@@ -13,6 +13,9 @@ import clashes
 import joints
 import linkage_fixture
 import linkages
+import native_dmu as dmu
+import overlays
+import adjustable
 import traces
 import trace_shapes
 import study_models as models
@@ -21,13 +24,19 @@ from session import Session, ROOT, checked_folder, container, sha
 
 
 class StudySession(Session):
-    """Own exactly one new test product; arbitrary active source documents stay read-only."""
+    """Own one new test product. Opt-in active operations are isolated in active_motion."""
 
     def capabilities(self):
         status=super().capabilities()
         app=n.attach()
-        status.update(writes='new studies and demos under workspace only',
-                      kinds=['hinge','cylinder','revolute','prismatic','four_bar','serial_2r'],
+        status.update(writes='Save only server-created documents in workspace',
+                      other_assemblies='Explicit active opt-in only. No automatic Save or Close. May dirty.',
+                      motion_tools=dict(time_law=['linear','smoothstep'],clock='KINTime',
+                                        simulation='SIMExperiment / SIMSequence / SimulationPlayer',
+                                        legacy_edit_simulation=False,replay='ReplayWorkbench.Replays',
+                                        existing=['drive','trace','insert','visibility','play MCP study'],
+                                        playback_is_solver=False),
+                      kinds=['hinge','cylinder','revolute','prismatic','four_bar','serial_2r','adjustable'],
                       reference_selectors=['pub:Name','root_pub:Name','origin:XY|YZ|ZX','Set/Element','unique name'],
                       study_limits=dict(single_joint=1,planar_serial_revolutes=linkages.MAX_JOINTS,
                                         closed_loop='4R',components=18,default_step=sweeps.DEFAULT_STEP,
@@ -35,15 +44,23 @@ class StudySession(Session):
                                         trace_readings=traces.MAX_READINGS,
                                         trace_geometry=['line','arc','circle','spline'],
                                         trace_associative_to_mechanism=False,
+                                        adjustable_path='Crank_AB 32..44 mm on the R-P-R-R-R sample only',
                                         captured_samples=61,continuous_collision=False,
                                         native_speed_analysis=False),
-                      source='Explicit saved CATPart occurrences from active CATProduct. NewFrom copy only.',
+                      source='kin_prepare_assembly copies explicit CATParts. kin_*existing uses the active product.',
                       active_document=app.ActiveDocument.Name if app.Documents.Count else None,
                       checks=['native DMU Clashes','SPA in-context solid distance','command and pose readback'])
         return status
 
     def components(self,document,offset,limit):
         return g.inventory(n.product_document(n.attach(),document),offset,limit)
+
+    def inspect(self,document,index,include_motion=False):
+        result=super().inspect(document,index)
+        if include_motion:
+            doc=n.product_document(n.attach(),document)
+            result['motion']=dmu.describe(doc,n.get_mechanism(doc,index))
+        return result
 
     def geometry(self,document,component,offset,limit):
         return g.catalog(n.product_document(n.attach(),document),component,offset,limit)
@@ -83,7 +100,7 @@ class StudySession(Session):
 
     def _open_study(self,sp):
         self._verify_files(sp)
-        names={s.casefold() for s in sp['files']}
+        names={Path(s).name.casefold() for s in sp['files']}
         for i in range(1,self.app.Documents.Count+1):
             if self.app.Documents.Item(i).Name.casefold() in names:
                 raise PermissionError('A same-name document is already loaded')
@@ -98,12 +115,24 @@ class StudySession(Session):
             for comp in items:
                 n.near(comp.pose,meta['home_placements'][comp.path],joints.POSE_TOL)
             # Re-resolve by the original named selectors, including publications.
-            if meta['kind']=='linkage':
+            if meta['kind']=='adjustable':
+                adjustable.check_shape(self.doc,meta)
+            elif meta['kind']=='linkage':
                 _,_,reloaded=linkages.validate(self.doc,meta['selectors'])
             else:
                 _,_,_,reloaded=joints.validate(self.doc,meta['kind'],meta['selectors'])
-            if any(a['resolved']!=b['resolved'] for a,b in zip(meta['references'],reloaded['references'],strict=True)):
+            if meta['kind']!='adjustable' and any(a['resolved']!=b['resolved'] for a,b in
+                    zip(meta['references'],reloaded['references'],strict=True)):
                 raise RuntimeError('Referenced geometry changed after reopen')
+            overlays.verify(self.doc,items,sp.get('overlays',{}))
+            if sp.get('law'):
+                dmu.verify_law(self.doc,sp['law'])
+            if sp.get('program'):
+                dmu.scenario(self.doc,sp['program'])
+            if sp.get('replay'):
+                dmu.find_replay(self.doc,sp['replay'])
+                if self.doc.Product.Parameters.Item('MCP_ReplayName').Value!=sp['replay']['name']:
+                    raise RuntimeError('Lost the native recording lookup name')
         return items
 
     def _begin(self,example=None,document=None,paths=None,root_publications=None):
@@ -217,6 +246,7 @@ class StudySession(Session):
 
     def drive_linkage(self,lease,values):
         sp,items=self._study(lease)
+        self._manual(sp)
         meta=sp['joint']
         if meta['kind']!='linkage':
             raise ValueError('Use kin_drive_joint for a single joint')
@@ -230,16 +260,83 @@ class StudySession(Session):
 
     def trace(self,lease,markers,commands,max_step):
         sp,items=self._study(lease)
+        self._manual(sp)
         return traces.record(self.app,self.doc,sp,items,markers,commands,max_step)
 
     def curve(self,lease,trace_id,mode,check_midpoints=False):
         sp,items=self._study(lease)
+        if check_midpoints:
+            self._manual(sp)
         result=trace_shapes.export(self.app,self.doc,sp,items,trace_id,mode,check_midpoints)
         self._verify_study(sp)
+        sp.setdefault('exports',{})[trace_id]=result
         return result
+
+    @staticmethod
+    def _manual(sp):
+        if sp.get('law'):
+            raise PermissionError('KINTime owns these commands. Use kin_run_simulation or kin_restore.')
+
+    def insert_curve(self,lease,trace_id,visible=True):
+        sp,items=self._study(lease)
+        if trace_id in sp.get('overlays',{}):
+            return self.set_visibility(lease,trace_id,visible)
+        if len(items)>=26:
+            raise ValueError('Too many study components')
+        dmu.require_home(self.doc,sp['joint'])
+        entry=sp.get('exports',{}).get(trace_id)
+        if entry is None:
+            entry=self.curve(lease,trace_id,'auto')
+        row=overlays.insert(self.app,self.doc,sp['folder'],entry,visible)
+        path=Path(row['part'])
+        sp['paths'].append(row['instance'])
+        sp['children'].append(path)
+        sp['files'][str(path.relative_to(sp['folder']))]=entry['sha256']
+        sp['joint']['home_placements'][row['instance']]=list(n.IDENTITY)
+        sp.setdefault('overlays',{})[trace_id]=row
+        self._save_study(sp)
+        return dict(row,document=sp['name'],inserted=True)
+
+    def set_visibility(self,lease,trace_id,visible):
+        sp,items=self._study(lease)
+        info=sp.get('overlays',{}).get(trace_id)
+        if not info:
+            raise ValueError('Insert this trajectory into the study first')
+        item=g.choose(items,info['instance'])
+        info['visible']=overlays.show(self.doc,item.instance,visible)
+        self.app.ActiveWindow.ActiveViewer.Update()
+        return dict(info,document=sp['name'],inserted=False)
+
+    def motion_law(self,lease,target,duration,profile):
+        sp,_=self._study(lease)
+        self._manual(sp)
+        sp['law']=dmu.assign_law(self.doc,sp['joint'],target,duration,profile)
+        self._save_study(sp)
+        return sp['law']
+
+    def simulation(self,lease):
+        sp,_=self._study(lease)
+        if not sp.get('law'):
+            raise ValueError('Create a native motion law first')
+        if not sp.get('program'):
+            dmu.require_home(self.doc,sp['joint'])
+            sp['program']=dmu.create_program(self.doc,sp['law'])
+            self._save_study(sp)
+        return sp['program']
+
+    def playback(self,lease,times,replay,capture,pace,restore):
+        sp,_=self._study(lease)
+        return dmu.play(self.app,self.doc,sp,times,replay=replay,capture=capture,pace=pace,restore=restore)
+
+    def replay(self,lease,count):
+        sp,items=self._study(lease)
+        sp['replay'],sp['tracks']=dmu.build_replay(self.app,self.doc,sp,items,count)
+        self._save_study(sp)
+        return sp['replay']
 
     def solve(self,lease,value):
         sp,_=self._study(lease)
+        self._manual(sp)
         meta=sp['joint']
         if meta['kind']=='linkage':
             raise ValueError('Use kin_drive_linkage for a multi-link mechanism')
@@ -254,6 +351,10 @@ class StudySession(Session):
     def restore(self,lease):
         if self.current and self.current.get('study'):
             sp,_=self._study(lease)
+            if sp.get('law'):
+                result=dmu.simulator(self.doc,sp)(0.)
+                dmu.require_home(self.doc,sp['joint'])
+                return result
             if sp['joint']['kind']=='linkage':
                 return self.drive_linkage(lease,sp['joint']['home_commands'])
             return self.solve(lease,sp['joint']['home_command'])
@@ -271,12 +372,14 @@ class StudySession(Session):
 
     def scan(self,lease,commands,against,threshold,max_step,resolution,capture):
         sp,items=self._study(lease)
+        self._manual(sp)
         meta=sp['joint']
         if meta['kind']=='linkage':
             raise ValueError('Use kin_trace_points for linkages and kin_check_clash at specific poses')
         mover=g.choose(items,meta['moving'])
         if against is None:
-            against=[it.path for it in items if it.path!=mover.path]
+            omit={mover.path,*(x['instance'] for x in sp.get('overlays',{}).values())}
+            against=[it.path for it in items if it.path not in omit]
         if not against or len(set(against))!=len(against) or mover.path in against:
             raise ValueError('Expected distinct comparison components, excluding the moving one.')
         pairs=[(mover,g.choose(items,name)) for name in against]
@@ -291,6 +394,28 @@ class StudySession(Session):
         self.doc=None
         self._open_study(sp)
         n.same_doc(self.app,self.doc)
+        dm={}
+        if sp.get('law'):
+            dm['law']=sp['law']
+        if sp.get('program'):
+            dm['simulation']=dmu.play(self.app,self.doc,sp,dmu.timeline(sp['law']['duration_s'],5),
+                                      replay=False,capture=False,pace=False)
+        if sp['joint'] and sp['joint']['kind']=='adjustable':
+            dm['curve']=adjustable.check_shape(self.doc,sp['joint'],full=True)
+            dm['length_check']=adjustable.verify_travel(self.app,self.doc,sp,self._verify_study(sp),False)
+        if sp.get('replay'):
+            dm['replay']=dmu.verify_replay(self.doc,sp['replay'],sp['tracks'])
+            dm['playback']=dmu.play(self.app,self.doc,sp,dmu.timeline(sp['law']['duration_s'],5),
+                                    replay=True,capture=False,pace=False)
+        if sp.get('program') or sp.get('replay'):
+            # B32 marks a document modified on PlayJump and even Replay.GetSamplePosition.
+            # Save only our study, at verified home, and reopen once more to finish cleanly.
+            dmu.require_home(self.doc,sp['joint'])
+            self._save_study(sp)
+            self.doc.Close()
+            self.doc=None
+            self._open_study(sp)
+            n.same_doc(self.app,self.doc)
         if not self.doc.Saved:
             raise RuntimeError('Reopened document unexpectedly dirty')
         self.doc.Close()
@@ -305,4 +430,5 @@ class StudySession(Session):
                 pass
         self.previous=self.app=None
         return dict(assembly=str(sp['path']),reopened=True,components_verified=len(sp['paths']),
-                    mechanism_verified=bool(sp['joint']),home=home,closed=True,previous_window_restored=restored)
+                    mechanism_verified=bool(sp['joint']),home=home,closed=True,previous_window_restored=restored,
+                    overlays_verified=list(sp.get('overlays',{}).values()),native_verified=dm)

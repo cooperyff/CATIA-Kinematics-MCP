@@ -198,13 +198,13 @@ def export(app, doc, sp, items, trace_id, mode, check_midpoints):
     name = 'Trajectory_'+uuid.uuid4().hex[:12]
     path = checked_folder(directory)/(name+'.CATPart')
     n.same_doc(app,doc)
-    before = n.values(n.get_mechanism(doc))
+    before = n.values(n.get_mechanism(doc,sp.get('mechanism_index',1)))
     if check_midpoints:
         rows,stats,_ = traces.observe(app,doc,sp['joint'],items,data['markers'],traces.midpoints(data['samples']))
         for i,item in enumerate(plans):
             item['checks'] = [r['points'][i]['xyz_mm'] for r in rows]
         n.same_doc(app,doc)
-        n.near(n.values(n.get_mechanism(doc)),before,1.e-5)
+        n.near(n.values(n.get_mechanism(doc,sp.get('mechanism_index',1))),before,1.e-5)
     prior = app.ActiveWindow
     try:
         created = app.Documents.Add('Part')
@@ -243,7 +243,7 @@ def export(app, doc, sp, items, trace_id, mode, check_midpoints):
     finally:
         prior.Activate()
     n.same_doc(app,doc)
-    n.near(n.values(n.get_mechanism(doc)),before,1.e-5)
+    n.near(n.values(n.get_mechanism(doc,sp.get('mechanism_index',1))),before,1.e-5)
     proof = checked_folder(directory)/(name+'.json')
     details = None
     if check_midpoints:

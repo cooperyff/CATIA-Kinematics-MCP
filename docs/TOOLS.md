@@ -13,7 +13,7 @@ All server requests go through one STA worker. A separate MCP has its own queue.
 | `kin_geometry_catalog` | `document, component, offset=0, limit=50` | Standalone named wireframe, part and root publications, origin planes |
 | `kin_resolve_reference` | `document, component, element` | Native reference, local and world coordinates, axis or normal |
 | `kin_list_mechanisms` | `document` | Mechanism count and up to 64 names |
-| `kin_inspect` | `document, index=1` | Fixed part, members, native joint and command types, degrees of freedom and command values |
+| `kin_inspect` | `document, index=1, include_motion=false` | Fixed part, members, native joint and command types, degrees of freedom and command values |
 | `kin_read_pose` | `document, member, index=1` | Member placement and available motion matrix, without solving |
 
 Use the exact active `document` name including `.CATProduct`. Mechanism and member numbers are 1-based. Use `next_offset` for the next page. An instance path can be `Module.1/Link.2`. A part number alone cannot identify a repeated occurrence.
@@ -96,6 +96,28 @@ Request `kin_motion_clash` for the revolute example. End the study with `kin_fin
 - `scan.csv` contains rows for main sample pairs. `scan.json` includes extra probes, native conflict classes, reported DMU values, SPA separations, driver and marker results, and the restored command. `clear`, `clearance`, `contact`, `clash` and `unresolved` are distinct states. SPA gap at or below 10⁻⁶ mm without a native clash or contact is unresolved. Negative DMU values are approximate. Check warnings if contact or clash is reported at a positive SPA separation.
 
 中文提示：扫描完成后恢复到扫描前的驱动值，结束研究才回到初始位置。二分只处理已观察到的状态变化。间隙不足、零间隙和原生干涉分别统计，不能用零间隙推算穿透深度。
+
+## Native timed studies · 原生运动与装配
+
+See the [motion guide](NATIVE_MOTION.md). Run manual scans and traces before assigning a time law. In the adjustable model the law and path are created together.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `kin_insert_trajectory` | `lease, trace_id, visible=true` | Add an owned trace to its current product at home. Builds it if needed |
+| `kin_trajectory_visibility` | `lease, trace_id, visible` | Set and read back occurrence visibility |
+| `kin_create_motion_law` | `lease, end, duration_s, profile="linear"` | KINTime-driven linear or smoothstep formulas on all commands |
+| `kin_create_simulation` | `lease` | Create SIMSequence and SIMExperiment, linked to the real mechanism |
+| `kin_run_simulation` | `lease, times_s, capture=false, pace=false, restore=true` | Jump to specified seconds and verify solved command and member geometry |
+| `kin_create_replay` | `lease, samples=61` | Record 2–361 time samples per moving member, verify all matrix entries |
+| `kin_play_replay` | `lease, times_s, capture=false, pace=false` | Show stored frames and return to the start |
+| `kin_create_adjustable_four_bar` | `duration_s=6, path_points=72` | New editable R-P-R-R-R, linked trajectory and time program. Use 24–120 points in multiples of 4 |
+| `kin_set_crank_length` | `lease, length_mm, detailed=true` | Set 32–44 mm, check linked curve and solved pin spacing, save. Call before recording |
+| `kin_drive_existing` | `document, mechanism, expected, target, confirm_active, index=1, restore=true` | Directly drive an existing mechanism without a law |
+| `kin_trace_existing` | `document, mechanism, expected, commands, markers, confirm_active, index=1, max_step=2, insert=false` | Measure a selected existing mechanism, restore it, build and optionally attach a GSD spline |
+| `kin_existing_trajectory_visibility` | `document, instance, visible, confirm_active` | Show or hide a top-level MCP trajectory |
+| `kin_play_existing` | `document, mechanism, expected, kind, name, times_s, confirm_active, index=1, pace=false` | Use `simulation` or `replay` with a saved MCP program or recording, then return to zero |
+
+`kin_inspect(document, index=1, include_motion=true)` reports the clock, command formulas, single SIM experiment and stored Replay name/channels. The four active operations require specific user consent. They can dirty the product. They do not save or close it.
 
 ## Legacy demos · 保留算例
 

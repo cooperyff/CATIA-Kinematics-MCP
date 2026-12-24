@@ -21,7 +21,11 @@ TOOLS={'kin_capabilities','kin_create_demo','kin_list_mechanisms','kin_inspect',
        'kin_components','kin_geometry_catalog','kin_resolve_reference','kin_create_study_example',
        'kin_prepare_assembly','kin_create_revolute_joint','kin_create_prismatic_joint',
        'kin_drive_joint','kin_check_clash','kin_motion_clash','kin_finish_study',
-       'kin_create_linkage','kin_drive_linkage','kin_trace_points','kin_create_trajectory_curve'}
+       'kin_create_linkage','kin_drive_linkage','kin_trace_points','kin_create_trajectory_curve',
+       'kin_insert_trajectory','kin_trajectory_visibility','kin_drive_existing','kin_trace_existing',
+       'kin_existing_trajectory_visibility','kin_play_existing','kin_create_motion_law',
+       'kin_create_simulation','kin_run_simulation','kin_create_replay','kin_play_replay',
+       'kin_create_adjustable_four_bar','kin_set_crank_length'}
 
 
 def require(flag,msg):

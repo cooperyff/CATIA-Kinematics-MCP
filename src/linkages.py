@@ -126,6 +126,11 @@ def solve(app, doc, meta, values):
     if n.mechanism_info(mech) != meta['info']:
         raise RuntimeError('The native linkage has changed')
     mech.PutCommandValues(tuple(values))
+    return verify_current(doc, mech, meta, values)
+
+
+def verify_current(doc, mech, meta, values, *, check_motion=True):
+    """Read the native state without issuing a new solve (also used after SimulationPlayer)."""
     actual = n.values(mech)
     n.near(actual,values,1.e-5)
     poses = {}
@@ -134,7 +139,8 @@ def solve(app, doc, meta, values):
         key = part.Name
         pose = g.check_rigid(n.placement(part))
         if key in meta['links'][1:]:
-            n.near(n.motion(mech,part),pose,joints.POSE_TOL)
+            if check_motion:
+                n.near(n.motion(mech,part),pose,joints.POSE_TOL)
         else:
             n.near(pose,meta['home_placements'][key],joints.POSE_TOL)
         poses[key] = pose

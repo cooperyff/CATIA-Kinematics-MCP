@@ -21,7 +21,7 @@ POINT_TOL = 2.e-5
 
 
 def home_commands(meta):
-    return meta['home_commands'] if meta['kind']=='linkage' else [meta['home_command']]
+    return meta['home_commands'] if meta['kind'] in ('linkage','adjustable') else [meta['home_command']]
 
 
 def validate_commands(meta, values):

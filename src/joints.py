@@ -96,12 +96,18 @@ def sample(app,doc,meta,value):
     m=n.get_mechanism(doc)
     if n.mechanism_info(m)!=meta['info']:
         raise RuntimeError('The mechanism changed')
-    mover=n.moving_member(m)
     m.PutCommandValues((value,))
+    return verify_current(doc,m,meta,value)
+
+
+def verify_current(doc,m,meta,value,*,check_motion=True):
+    """Validate a solved pose without overriding a native motion law."""
+    kind=meta['kind']
+    mover=n.moving_member(m)
     read=n.values(m)
     n.near(read,[value],1e-5)
     pose=g.check_rigid(n.placement(mover))
-    native=g.check_rigid(n.motion(m,mover))
+    native=g.check_rigid(n.motion(m,mover)) if check_motion else None
     home=meta['home_placements'][meta['moving']]
     geom=meta['references'][0]['world']
     axis,origin=geom['axis'],geom['origin_mm']
@@ -114,7 +120,8 @@ def sample(app,doc,meta,value):
     n.near(pose,expected[sign],POSE_TOL)
     if len(signs)>1 and math.dist(expected[1],expected[-1])>1e-4:
         meta['positive_sign']=sign
-    n.near(native,pose,POSE_TOL)
+    if check_motion:
+        n.near(native,pose,POSE_TOL)
     for i in range(1,doc.Product.Products.Count+1):
         comp=doc.Product.Products.Item(i)
         if comp.Name!=meta['moving']:

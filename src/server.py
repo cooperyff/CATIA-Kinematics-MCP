@@ -16,26 +16,32 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
 from study import StudySession
+import active_motion
+import adjustable
 
-VERSION = '0.3.0'
+VERSION = '0.4.0'
 app = MCPServer(
     'catia-kinematics-b32', version=VERSION, log_level='WARNING',
     instructions=(
         'Native CATIA V5 B32 kinematics. Attach only. Start with kin_capabilities. '
-        'Existing CATProducts are read-only and must already be active by explicit document name. '
+        'Existing CATProducts are read-only by default. Never drive an existing assembly without '
+        'explicit permission and the exact active product, mechanism and current command values. '
         'For selected saved parts use kin_prepare_assembly. It copies them into a new flat study. '
         'Use kin_components and kin_geometry_catalog to select references. Choose one revolute or '
         'prismatic joint, a driven planar serial R chain or a planar 4R loop. Use kin_trace_points '
-        'then kin_create_trajectory_curve to export native paths. kin_motion_clash is single-joint only. '
-        'Finish with kin_finish_study. '
-        'Legacy demos use kin_finish_demo. Only drive server-owned studies and demos. '
+        'then kin_create_trajectory_curve or kin_insert_trajectory. kin_motion_clash is single-joint only. '
+        'Record command traces before assigning a KINTime law. For timed studies create a motion law, '
+        'simulation and optionally native Replay. Finish with kin_finish_study. '
+        'Legacy demos use kin_finish_demo. '
         'Never run other CATIA clients or tools against the same session while a study is active. Angles in degrees, lengths mm. '
         'Samples are discrete kinematics; no dynamics or proof of continuous clearance.'
     ),
 )
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+ACTIVE = ToolAnnotations(readOnlyHint=False, destructiveHint=True, openWorldHint=False)
 Doc = Annotated[str, Field(min_length=12,max_length=255)]
+Consent = Annotated[bool, Field(strict=True)]
 Lease = Annotated[str, Field(pattern='^[0-9a-f]{32}$')]
 Index = Annotated[int, Field(ge=1,le=10000,strict=True)]
 Angle = Annotated[float, Field(ge=-90.,le=90.,allow_inf_nan=False,strict=True)]
@@ -95,9 +101,10 @@ async def kin_list_mechanisms(document: Doc) -> dict[str, Any]:
 
 
 @app.tool(annotations=READ)
-async def kin_inspect(document: Doc, index: Index=1) -> dict[str, Any]:
-    """Read members, fixed component, joint types, commands, values and native NbDof (1-based index)."""
-    return await invoke(session.inspect,document,index)
+async def kin_inspect(document: Doc, index: Index=1, include_motion: bool=False) -> dict[str, Any]:
+    """Read members, joint types, commands, values, NbDof (1-based index). include_motion also
+    reads KINTime, law expressions, the single SIM experiment and saved MCP Replay name/channels."""
+    return await invoke(session.inspect,document,index,include_motion)
 
 
 @app.tool(annotations=READ)
@@ -153,6 +160,10 @@ MotionVector = Annotated[list[Quantity], Field(min_length=1,max_length=6)]
 Trajectory = Annotated[list[MotionVector], Field(min_length=2,max_length=361)]
 TraceID = Annotated[str, Field(pattern='^[0-9a-f]{12}$')]
 TraceStep = Annotated[float, Field(gt=0.,le=30.,allow_inf_nan=False,strict=True)]
+Duration = Annotated[float, Field(ge=.01,le=3600.,allow_inf_nan=False,strict=True)]
+TimeSec = Annotated[float, Field(ge=0.,le=3600.,allow_inf_nan=False,strict=True)]
+Times = Annotated[list[TimeSec], Field(min_length=1,max_length=361)]
+FrameCount = Annotated[int, Field(ge=2,le=361,strict=True)]
 
 
 class RevoluteLink(BaseModel):
@@ -215,6 +226,65 @@ async def kin_create_study_example(kind: Literal['revolute','prismatic','four_ba
     return await invoke(session.example,kind)
 
 
+@app.tool(annotations=ACTIVE)
+async def kin_drive_existing(document: Doc, mechanism: Component, expected: MotionVector,
+                             target: MotionVector, confirm_active: Consent, index: Index=1,
+                             restore: bool=True) -> dict[str,Any]:
+    """Only with explicit user consent for this already-open assembly: directly solve its existing
+    unconstrained commands. First kin_inspect for the exact mechanism and current vector (deg/mm).
+    Restores by default. May dirty the assembly even after returning. Never saves or closes it."""
+    return await invoke(active_motion.drive,session,document,index,mechanism,expected,target,
+                        confirm_active,restore)
+
+
+@app.tool(annotations=WRITE)
+async def kin_create_adjustable_four_bar(duration_s: Duration=6., path_points: Annotated[int,
+        Field(ge=24,le=120,multiple_of=4,strict=True)]=72) -> dict[str,Any]:
+    """Create an adjustable crank-rocker with 4 R joints and one telescopic P joint, SIM program
+    and linked GSD trajectory. Edit root Crank_AB (32..44 mm), then Update. BC=105, CD=80, AD=120.
+    Uses the same native feature under a parameter edit. Initial AB=35. Keep lease and trace_id."""
+    return await invoke(adjustable.create,session,duration_s,path_points)
+
+
+@app.tool(annotations=WRITE)
+async def kin_set_crank_length(lease: Lease, length_mm: Annotated[float,
+        Field(ge=32.,le=44.,strict=True,allow_inf_nan=False)], detailed: bool=True) -> dict[str,Any]:
+    """Change only Crank_AB in the owned adjustable product. Check the same native spline after
+    Product.Update, then solve and measure the real linkage via SPA. Detailed checks include all
+    path points and independent half-steps. Save verified length. Change length before recording."""
+    return await invoke(adjustable.set_length,session,lease,length_mm,detailed)
+
+
+@app.tool(annotations=ACTIVE)
+async def kin_trace_existing(document: Doc, mechanism: Component, expected: MotionVector, commands: Trajectory,
+                             markers: Markers, confirm_active: Consent, index: Index=1, max_step: TraceStep=2.,
+                             insert: bool=False) -> dict[str,Any]:
+    """Explicitly authorized existing active assembly only. Solve direct commands, measure top-level
+    CATPart points via SPA, restore all poses, build a GSD spline in workspace. Use 3+ distinct samples.
+    insert=True requires user authorization to add a component. May dirty the product. No auto-save."""
+    return await invoke(active_motion.trace,session,document,index,mechanism,expected,commands,
+                        [m.model_dump() for m in markers],max_step,confirm_active,insert)
+
+
+@app.tool(annotations=ACTIVE)
+async def kin_existing_trajectory_visibility(document: Doc, instance: Component, visible: bool,
+                                             confirm_active: Consent) -> dict[str,Any]:
+    """With explicit user consent, show/hide an exact MCP trajectory occurrence in the active assembly.
+    Use kin_components for its full instance name. Leaves the document open and never auto-saves."""
+    return await invoke(active_motion.visibility,session,document,instance,visible,confirm_active)
+
+
+@app.tool(annotations=ACTIVE)
+async def kin_play_existing(document: Doc, mechanism: Component, expected: MotionVector,
+                            kind: Literal['simulation','replay'], name: Component, times_s: Times,
+                            confirm_active: Consent, index: Index=1, pace: bool=False) -> dict[str,Any]:
+    """With explicit user consent, play a saved MCP SIM experiment or native Replay on the active
+    reopened CATProduct at KINTime=0. Use the recorded name. Pace up to 30 s. Return to zero.
+    Can dirty the document. Never saves it. Only simulation reports live command values."""
+    return await invoke(active_motion.play,session,document,index,mechanism,expected,kind,name,
+                        times_s,pace,confirm_active)
+
+
 @app.tool(annotations=WRITE)
 async def kin_create_revolute_joint(lease: Lease,fixed: Component,moving: Component,
         fixed_axis: Component,moving_axis: Component,fixed_plane: Component,moving_plane: Component,
@@ -270,6 +340,57 @@ async def kin_create_trajectory_curve(lease: Lease, trace_id: TraceID,
     for nonlinear curves. Split reversals first. check_midpoints solves extra half-steps to measure
     between-sample deviations. Verify on the reopened part, then close it. No continuous guarantee."""
     return await invoke(session.curve,lease,trace_id,mode,check_midpoints)
+
+
+@app.tool(annotations=WRITE)
+async def kin_insert_trajectory(lease: Lease, trace_id: TraceID, visible: bool=True) -> dict[str,Any]:
+    """At home, attach this study's verified GSD CATPart to the current CATProduct. Auto-builds
+    the part if needed. Keep the external component with the assembly. Repeated calls set visibility."""
+    return await invoke(session.insert_curve,lease,trace_id,visible)
+
+
+@app.tool(annotations=WRITE)
+async def kin_trajectory_visibility(lease: Lease, trace_id: TraceID, visible: bool) -> dict[str,Any]:
+    """Show/hide the inserted trajectory occurrence and read back its CATIA show state."""
+    return await invoke(session.set_visibility,lease,trace_id,visible)
+
+
+@app.tool(annotations=WRITE)
+async def kin_create_motion_law(lease: Lease, end: MotionVector, duration_s: Duration,
+                                profile: Literal['linear','smoothstep']='linear') -> dict[str,Any]:
+    """At home, create native KINTime formulas on this study's actual angle or length commands.
+    Target vector in deg or mm. Do any manual tracing first. No overwriting an existing law."""
+    return await invoke(session.motion_law,lease,end,duration_s,profile)
+
+
+@app.tool(annotations=WRITE)
+async def kin_create_simulation(lease: Lease) -> dict[str,Any]:
+    """Save a SIMSequence and SIMExperiment for the law-driven mechanism. This uses native
+    CATIA SimulationWorkbench, distinct from a legacy Edit Simulation recording."""
+    return await invoke(session.simulation,lease)
+
+
+@app.tool(annotations=WRITE)
+async def kin_run_simulation(lease: Lease, times_s: Times, capture: bool=False,
+                             pace: bool=False, restore: bool=True) -> dict[str,Any]:
+    """Start at home. Jump the native simulation to specified times, verify actual solved geometry,
+    return JSON and optional CATIA viewer PNGs (up to 61). pace requests wall-clock delays (max
+    30 s). restore=False leaves last pose active. Use kin_restore before another playback."""
+    return await invoke(session.playback,lease,times_s,False,capture,pace,restore)
+
+
+@app.tool(annotations=WRITE)
+async def kin_create_replay(lease: Lease, samples: FrameCount=61) -> dict[str,Any]:
+    """Record 2..361 solved frames from the native SIM program into the product's ReplayWorkbench.
+    Verify every time and matrix. The recording is fixed to the geometry used at record time."""
+    return await invoke(session.replay,lease,samples)
+
+
+@app.tool(annotations=WRITE)
+async def kin_play_replay(lease: Lease, times_s: Times, capture: bool=False, pace: bool=False) -> dict[str,Any]:
+    """Display native recorded poses in CATIA via SimulationPlayer, return to start. No solver
+    measurements from Replay. Use kin_run_simulation for physical positions or joint values."""
+    return await invoke(session.playback,lease,times_s,True,capture,pace,True)
 
 
 @app.tool(annotations=WRITE)

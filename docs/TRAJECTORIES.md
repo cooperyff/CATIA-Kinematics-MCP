@@ -9,7 +9,7 @@
 3. 用 `kin_drive_linkage` 试驱动。四连杆用 `[30]` 表示主动铰转到 30°，双关节串联用 `[30,15]` 表示两个驱动分别转到 30° 和 15°。都是 CATIA 驱动命令的绝对值。原有单运动副继续使用 `kin_drive_joint`。
 4. 用 `kin_trace_points` 测轨迹。四连杆算例里 `markers` 依次是曲柄、连杆、摇杆上的测点。跟踪连杆时取第二个，仍需用数组包起来。摇杆的往返运动适合分段导出。一个驱动也要写成二维数组，例如 `[[0],[360]]`。
 5. 用 `kin_create_trajectory_curve` 导出相同研究中刚记录的 `trace_id`。建议勾选 `check_midpoints`，比较实际中点到曲线的最短距离。命令跨度越大，越需要细分。原始输入点位于 `Samples`，独立复核点位于 `MidpointChecks`。这两个几何集默认隐藏，可在 CATIA 树中显示。
-6. `kin_finish_study` 会复位、保存、重开验证、关闭本次研究。结束前完成曲线导出。结束后原令牌失效，CSV、JSON、CATPart 和 CATProduct 仍保留在本地。修改机构后重新取样，轨迹零件不会随装配自动变化。
+6. `kin_finish_study` 会复位、保存、重开验证、关闭本次研究。结束前完成曲线导出。结束后原令牌失效，CSV、JSON、CATPart 和 CATProduct 仍保留在本地。一般采样曲线在修改机构后需要重新取样。参见[保存在装配中的时间程序和可调曲柄](NATIVE_MOTION.md)。
 
 ## Joint topology
 
@@ -77,7 +77,7 @@ The exporter checks update state, feature counts, endpoint or closure conditions
 ## Limitations
 
 - An independent GSD curve is a snapshot of solved positions. It has no live DMU trace link to the mechanism.
-- This release covers the listed topologies. Mixed prismatic/revolute chains, spatial mechanisms, arbitrary loops, inverse kinematics and automatic mechanism inference are outside its scope. Existing source mechanisms remain inspection-only.
+- Generic construction covers the listed topologies. The dedicated adjustable crank includes a prismatic joint. Arbitrary mixed chains, spatial construction, inverse kinematics and mechanism inference remain outside scope. See [active assembly operations](NATIVE_MOTION.md) for opt-in direct drive.
 - For linkage interference, use `kin_check_clash` at selected poses. An isolated result cannot exclude interference between poses. Collision detection does not constrain the solver.
 - Command spacing supplies no elapsed time. The installed B32 public Automation interfaces reviewed here did not provide a verified DMU point velocity, acceleration or angular velocity series. No numerical derivative or simulated physical clock is substituted.
 - On a failed geometry operation, inspect any open generated part. The code avoids discarding an unsaved document. A successful export reactivates the owned assembly and leaves the original input documents untouched.
